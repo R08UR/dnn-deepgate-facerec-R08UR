@@ -19,7 +19,16 @@ def compute_pairwise_distances(embeddings: torch.Tensor, squared: bool = True) -
     Raises:
         ValueError: If ``embeddings`` is not a 2-D tensor.
     """
-    raise NotImplementedError
+    if embeddings.ndim != 2:
+        raise ValueError("embeddings should be a 2d array")
+
+    sq = (embeddings**2).sum(dim=1)
+    sq = sq[:, None] + sq[None, :] - 2 * embeddings @ embeddings.T
+    sq = sq.clamp(min=0)
+    if squared:
+        return sq
+    else:
+        return torch.sqrt(sq)
 
 
 def get_anchor_positive_and_negative_masks(
@@ -43,7 +52,17 @@ def get_anchor_positive_and_negative_masks(
           diagonal ``(i == j)`` must be masked out of ``pos_mask``; otherwise every anchor
           would trivially pair with itself as an effortless positive.
     """
-    raise NotImplementedError
+
+    if labels.dim() != 1:
+        raise ValueError("labels should have 1 dim")
+
+    same = labels[:, None] == labels[None, :]
+    pos = same.clone()
+
+    for i in range(len(labels)):
+        pos[i, i] = False
+
+    return pos, ~same
 
 
 def mine_semi_hard_triplets(
@@ -95,4 +114,40 @@ def mine_semi_hard_triplets(
           ``pos_mask`` and ``neg_mask`` are non-empty.
         - Using loops here is acceptable.
     """
-    raise NotImplementedError
+    if fallback not in ("hardest", "none"):
+        raise ValueError("wrong fallback value")
+
+    if margin <= 0:
+        raise ValueError("margin cannot be <= 0 ")
+
+    if embeddings.shape[0] != labels.shape[0]:
+        raise ValueError("embeddings and labels shapes dont match")
+
+    pos, neg = get_anchor_positive_and_negative_masks(labels)
+    dist = compute_pairwise_distances(embeddings)
+
+    a_list, p_list, n_list = [], [], []
+
+    b, _ = embeddings.shape
+
+    for a in range(b):
+        for p in range(b):
+            if not pos[a, p]:
+                continue
+            band = (neg[a]) & (dist[a] > dist[a, p]) & (dist[a] < dist[a, p] + margin)
+            if any(band):
+                n = int(torch.where(band, dist[a], torch.inf).argmin())
+
+            elif fallback == "hardest":
+                n = int(torch.where(neg[a], dist[a], torch.inf).argmin())
+            else:
+                continue
+
+            a_list.append(a)
+            p_list.append(p)
+            n_list.append(n)
+
+    if a_list == []:
+        return embeddings[:0], embeddings[:0], embeddings[:0]
+
+    return embeddings[a_list], embeddings[p_list], embeddings[n_list]
