@@ -151,3 +151,123 @@ def mine_semi_hard_triplets(
         return embeddings[:0], embeddings[:0], embeddings[:0]
 
     return embeddings[a_list], embeddings[p_list], embeddings[n_list]
+
+
+def mine_batch_hard_triplets(
+    embeddings: torch.Tensor,
+    labels: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Mines online batch-hard triplets from a mini-batch.
+
+    For every anchor ``a`` in the batch, selects the hardest positive (the
+    same-identity sample farthest from ``a``) and the hardest negative (the
+    different-identity sample closest to ``a``), yielding at most one triplet
+    per anchor:
+
+        p = argmax_{p: y_p = y_a, p != a} D(a, p)
+        n = argmin_{n: y_n != y_a} D(a, n)
+
+    where ``D(., .)`` is the squared Euclidean distance.
+
+    Args:
+        embeddings: L2-normalized embeddings of shape ``(B, d)``.
+        labels: 1-D identity labels of shape ``(B,)``.
+
+    Returns:
+        A tuple ``(anchors, positives, negatives)``, each of shape ``(M, d)``, where
+        ``M <= B`` is the number of anchors with at least one positive and one
+        negative in the batch. Returns ``(0, d)`` tensors if no valid triplets can
+        be formed.
+
+    Raises:
+        ValueError: If ``embeddings`` and ``labels`` have mismatched batch dimensions.
+
+    Notes:
+        - Batch-hard mining (Hermans et al., 2017) focuses on the most violating
+          triplet per anchor, which gives strong gradients but can be unstable
+          early in training or with mislabeled samples.
+    """
+
+    if embeddings.shape[0] != labels.shape[0]:
+        raise ValueError("embeddings and labels shapes dont match")
+
+    pos, neg = get_anchor_positive_and_negative_masks(labels)
+    dist = compute_pairwise_distances(embeddings)
+
+    a_list, p_list, n_list = [], [], []
+
+    b, _ = embeddings.shape
+
+    for a in range(b):
+        if not any(pos[a]) or not any(neg[a]):
+            continue
+
+        p = int(torch.where(pos[a], dist[a], -torch.inf).argmax())
+        n = int(torch.where(neg[a], dist[a], torch.inf).argmin())
+
+        a_list.append(a)
+        p_list.append(p)
+        n_list.append(n)
+
+    if a_list == []:
+        return embeddings[:0], embeddings[:0], embeddings[:0]
+
+    return embeddings[a_list], embeddings[p_list], embeddings[n_list]
+
+
+def mine_random_triplets(
+    embeddings: torch.Tensor,
+    labels: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Mines online random-negative triplets from a mini-batch.
+
+    Triplets ``(anchor, positive, negative)=(a,p,n)`` are formed by iterating over
+    all ordered positive pairs ``(a,p)`` in the provided batch and pairing each with
+    a negative ``n`` drawn uniformly at random from the samples whose identity
+    differs from the anchor's. No distances are used, so this strategy serves as an
+    uninformed baseline for comparison with semi-hard and batch-hard mining.
+
+    Args:
+        embeddings: L2-normalized embeddings of shape ``(B, d)``.
+        labels: 1-D identity labels of shape ``(B,)``.
+
+    Returns:
+        A tuple ``(anchors, positives, negatives)``, each of shape ``(M, d)``, where ``M``
+        is the number of ordered positive pairs in the batch. Returns ``(0, d)`` tensors
+        if no valid triplets can be formed.
+
+    Raises:
+        ValueError: If ``embeddings`` and ``labels`` have mismatched batch dimensions.
+
+    Notes:
+        - Most randomly drawn negatives are easy (already beyond the margin), so a large
+          fraction of triplets yields zero loss and zero gradient.
+        - Reproducibility relies on the global PyTorch seed (``torch.manual_seed``).
+    """
+    if embeddings.shape[0] != labels.shape[0]:
+        raise ValueError("embeddings and labels shapes dont match")
+
+    pos, neg = get_anchor_positive_and_negative_masks(labels)
+    a_list, p_list, n_list = [], [], []
+
+    b, _ = embeddings.shape
+
+    for a in range(b):
+        for p in range(b):
+            if not pos[a, p]:
+                continue
+
+            n_candidates = neg[a].nonzero().flatten()
+
+            if n_candidates == []:
+                continue
+
+            n = int(n_candidates[torch.randint(len(n_candidates), (1,))])
+            a_list.append(a)
+            p_list.append(p)
+            n_list.append(n)
+
+    if a_list == [] or p_list == [] or n_list == []:
+        return embeddings[:0], embeddings[:0], embeddings[:0]
+
+    return embeddings[a_list], embeddings[p_list], embeddings[n_list]
